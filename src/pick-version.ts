@@ -75,6 +75,7 @@ async function getNuGetToolsJsonWithRetries(urlString: string): Promise<NuGetToo
   throw lastError;
 }
 
+
 function getNuGetToolsJson(urlString: string): Promise<NuGetTools> {
   core.info(`HTTPS_PROXY: ${process.env.HTTPS_PROXY}`);
   core.info(`NODE_USE_ENV_PROXY: ${process.env.NODE_USE_ENV_PROXY}`);
@@ -82,40 +83,90 @@ function getNuGetToolsJson(urlString: string): Promise<NuGetTools> {
 
   return new Promise((resolve, reject) => {
     const url = new URL(urlString);
-    const signal = AbortSignal.timeout(30_000);
-    const rejectRequestError = (error: Error) => {
-      reject(signal.aborted
-        ? new Error(`Request to ${urlString} timed out after 30 seconds.`, {cause: error})
-        : error);
+
+    let settled = false;
+    let timedOut = false;
+
+    const finishReject = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      reject(error);
     };
+
+    const finishResolve = (value: NuGetTools) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      resolve(value);
+    };
+
+    const signal = AbortSignal.timeout(30_000);
+
+    const rejectRequestError = (error: Error) => {
+      finishReject(
+        timedOut || signal.aborted
+          ? new Error(`Request to ${urlString} timed out after 30 seconds.`, { cause: error })
+          : error
+      );
+    };
+
     const request = https.get(url, {
       agent,
       signal,
       minVersion: 'TLSv1.2',
       maxVersion: 'TLSv1.2'
     }, response => {
+
       response.on('error', rejectRequestError);
-      if (response.statusCode === undefined || response.statusCode < 200 || response.statusCode >= 300) {
+
+      response.on('aborted', () => {
+        finishReject(new Error(`Response aborted from ${urlString}.`));
+      });
+
+      if (
+        response.statusCode === undefined ||
+        response.statusCode < 200 ||
+        response.statusCode >= 300
+      ) {
         response.resume();
-        reject(new Error(`Failed to fetch NuGet tools metadata from ${urlString}.`));
+        finishReject(
+          new Error(`Failed to fetch NuGet tools metadata from ${urlString}.`)
+        );
         return;
       }
 
       let body = '';
+
       response.setEncoding('utf8');
+
       response.on('data', chunk => {
         body += chunk;
       });
+
       response.on('end', () => {
         try {
           const parsed = JSON.parse(body) as NuGetTools;
-          resolve(parsed || {'nuget.exe': []});
+          finishResolve(parsed || { 'nuget.exe': [] });
         } catch {
-          reject(new Error(`Failed to parse NuGet tools metadata from ${urlString}.`));
+          finishReject(
+            new Error(`Failed to parse NuGet tools metadata from ${urlString}.`)
+          );
         }
       });
     });
 
     request.on('error', rejectRequestError);
+
+    const timeout = setTimeout(() => {
+      timedOut = true;
+
+      const error = new Error(
+        `Request to ${urlString} timed out after 30 seconds.`
+      );
+
+      request.destroy(error);
+      finishReject(error);
+    }, 30_000);
   });
 }

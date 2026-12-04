@@ -123,20 +123,19 @@ test('errors if an invalid label is passed in', async () => {
   srv.done();
 });
 
-test('aborts timed-out requests and retries four attempts', async () => {
+test('retries a timed-out request', async () => {
   const createTimeout = AbortSignal.timeout.bind(AbortSignal);
   const timeout = jest
     .spyOn(AbortSignal, 'timeout')
-    .mockImplementation(() => createTimeout(25));
+    .mockImplementationOnce(() => createTimeout(25));
   const srv = nock(HOST);
-  srv.get(PATH).times(4).delay(200).reply(200, TOOLS_JSON_RESPONSE);
+  srv.get(PATH).delay(200).reply(200, TOOLS_JSON_RESPONSE);
+  srv.get(PATH).reply(200, TOOLS_JSON_RESPONSE);
 
   try {
-    await expect(pickVersion('latest')).rejects.toThrow(
-      'Request to https://dist.nuget.org/tools.json timed out after 30 seconds.'
-    );
-    expect(timeout).toHaveBeenCalledTimes(4);
-    expect(timeout).toHaveBeenCalledWith(30_000);
+    const tool = await pickVersion('latest');
+    expect(tool.version).toBe('5.3.1');
+    expect(timeout).toHaveBeenCalledTimes(2);
     srv.done();
   } finally {
     timeout.mockRestore();

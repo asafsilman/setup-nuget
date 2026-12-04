@@ -35236,9 +35236,25 @@ function getNuGetToolsJson(urlString) {
     info(`NODE VERSION: ${process.version}`);
     return new Promise((resolve, reject) => {
         const url = new URL(urlString);
+        let settled = false;
+        let timedOut = false;
+        const finishReject = (error) => {
+            if (settled)
+                return;
+            settled = true;
+            clearTimeout(timeout);
+            reject(error);
+        };
+        const finishResolve = (value) => {
+            if (settled)
+                return;
+            settled = true;
+            clearTimeout(timeout);
+            resolve(value);
+        };
         const signal = AbortSignal.timeout(30_000);
         const rejectRequestError = (error) => {
-            reject(signal.aborted
+            finishReject(timedOut || signal.aborted
                 ? new Error(`Request to ${urlString} timed out after 30 seconds.`, { cause: error })
                 : error);
         };
@@ -35249,9 +35265,14 @@ function getNuGetToolsJson(urlString) {
             maxVersion: 'TLSv1.2'
         }, response => {
             response.on('error', rejectRequestError);
-            if (response.statusCode === undefined || response.statusCode < 200 || response.statusCode >= 300) {
+            response.on('aborted', () => {
+                finishReject(new Error(`Response aborted from ${urlString}.`));
+            });
+            if (response.statusCode === undefined ||
+                response.statusCode < 200 ||
+                response.statusCode >= 300) {
                 response.resume();
-                reject(new Error(`Failed to fetch NuGet tools metadata from ${urlString}.`));
+                finishReject(new Error(`Failed to fetch NuGet tools metadata from ${urlString}.`));
                 return;
             }
             let body = '';
@@ -35262,14 +35283,20 @@ function getNuGetToolsJson(urlString) {
             response.on('end', () => {
                 try {
                     const parsed = JSON.parse(body);
-                    resolve(parsed || { 'nuget.exe': [] });
+                    finishResolve(parsed || { 'nuget.exe': [] });
                 }
                 catch {
-                    reject(new Error(`Failed to parse NuGet tools metadata from ${urlString}.`));
+                    finishReject(new Error(`Failed to parse NuGet tools metadata from ${urlString}.`));
                 }
             });
         });
         request.on('error', rejectRequestError);
+        const timeout = setTimeout(() => {
+            timedOut = true;
+            const error = new Error(`Request to ${urlString} timed out after 30 seconds.`);
+            request.destroy(error);
+            finishReject(error);
+        }, 30_000);
     });
 }
 
