@@ -35242,7 +35242,12 @@ function getNuGetToolsJson(urlString) {
                 ? new Error(`Request to ${urlString} timed out after 30 seconds.`, { cause: error })
                 : error);
         };
-        const request = external_https_.get(url, { agent, signal }, response => {
+        const request = external_https_.get(url, {
+            agent,
+            signal,
+            minVersion: 'TLSv1.2',
+            maxVersion: 'TLSv1.2'
+        }, response => {
             response.on('error', rejectRequestError);
             if (response.statusCode === undefined || response.statusCode < 200 || response.statusCode >= 300) {
                 response.resume();
